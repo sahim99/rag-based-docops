@@ -1,0 +1,10 @@
+BEGIN;
+GRANT USAGE ON SCHEMA public TO docops_runtime;
+GRANT SELECT,INSERT ON docops_users TO docops_runtime;
+GRANT SELECT,INSERT,DELETE ON docops_sessions TO docops_runtime;
+GRANT SELECT,INSERT,UPDATE,DELETE ON docops_documents,docops_chunks,docops_messages TO docops_runtime;
+GRANT SELECT,INSERT,UPDATE ON docops_rate_limits TO docops_runtime;
+CREATE POLICY docops_documents_owner ON docops_documents FOR ALL TO docops_runtime USING (owner_id = NULLIF(current_setting('docops.user_id', true),'')::uuid) WITH CHECK (owner_id = NULLIF(current_setting('docops.user_id',true),'')::uuid);
+CREATE POLICY docops_chunks_owner ON docops_chunks FOR ALL TO docops_runtime USING (owner_id = NULLIF(current_setting('docops.user_id',true),'')::uuid) WITH CHECK (owner_id = NULLIF(current_setting('docops.user_id',true),'')::uuid);
+CREATE POLICY docops_messages_owner ON docops_messages FOR ALL TO docops_runtime USING (owner_id = NULLIF(current_setting('docops.user_id',true),'')::uuid) WITH CHECK (owner_id = NULLIF(current_setting('docops.user_id',true),'')::uuid);
+COMMIT;

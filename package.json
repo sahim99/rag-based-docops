@@ -1,0 +1,21 @@
+{
+  "name": "rag-based-docops",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/prepare.mjs && next dev",
+    "build": "node scripts/prepare.mjs && next build",
+    "start": "next start",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^3.7.2",
+    "@neondatabase/serverless": "^1.0.2",
+    "lucide-react": "^0.468.0",
+    "next": "^15.5.0",
+    "pdfjs-dist": "4.10.38",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  }
+}

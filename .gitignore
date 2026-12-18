@@ -45,3 +45,14 @@ htmlcov/
 # Temporary
 *.tmp
 *.temp
+node_modules/
+.next/
+.env
+.env.*
+!.env.example
+public/pdf.worker.min.mjs
+npm-debug.log*
+
+.npm-cache/
+
+.pw-cache/
