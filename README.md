@@ -1,56 +1,92 @@
 # RAG-based DocOps
+
 **Turn documents into action.**
 
-DocOps is a document-intelligence workspace built with Next.js, PostgreSQL + pgvector, browser-side semantic embeddings, and optional Groq-powered grounded AI. It turns uploaded PDF and TXT documents into concise summaries, source-backed chat, and human-reviewable reconciliation checklists.
+[![Live demo](https://img.shields.io/badge/Live%20Demo-DocOps-197a69?style=for-the-badge)](https://rag-based-docops.vercel.app/) [![Next.js](https://img.shields.io/badge/Next.js-15-111827?style=flat)](https://nextjs.org/) [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-336791?style=flat)](https://github.com/pgvector/pgvector) [![Groq](https://img.shields.io/badge/LLM-Groq-f55036?style=flat)](https://console.groq.com/docs)
 
-> **Status:** This is a portfolio prototype, not a production financial or legal review system. Deployment link and screenshots will be added after verification. The original Python/FastAPI/FAISS implementation is preserved in [legacy-python](legacy-python/README.md).
+**🚀 Live application:** [rag-based-docops.vercel.app](https://rag-based-docops.vercel.app/)
+
+DocOps is a document-intelligence workspace built with Next.js, PostgreSQL + pgvector, browser-side semantic embeddings, and Groq-powered grounded AI. Upload a searchable PDF or TXT, read the summary, ask questions with source references, and turn document findings into human-reviewable action checklists. A portfolio prototype, not a production financial or legal review system.
+
+## Live product screens
+
+The following are **actual screenshots of the deployed application** using its built-in synthetic invoice and purchase-order samples. No personal documents or credentials are shown.
+
+### Document overview — summary and key points
+
+![DocOps live overview showing synthetic invoice summary](docops-overview.jpeg)
+
+### Grounded RAG chat — dark mode and clickable source evidence
+
+![DocOps live grounded chat with exact source evidence highlighted](docops-chat-dark.jpeg)
+
+### Document-to-action — vendor reconciliation
+
+![DocOps live reconciliation showing INR 8,500 discrepancy and review checklist](docops-reconciliation.jpeg)
 
 ## Product workflows
 
-- **Document overview:** PDF/TXT upload, page-aware chunking, an immediate extractive summary, key points with source-page references, and optional AI summary.
-- **Cited chat:** ask questions over a single indexed document. Cosine similarity and PostgreSQL full-text search combine to rank candidate excerpts. Cloud answers are checked for verbatim citation quotes; abstention occurs when no retrieved evidence clears the retrieval threshold or no citations can be validated.
-- **Evidence panel:** inspect original page-text chunks and highlight the selected exact quote.
-- **Agent workflow:** select 2–5 related vendor documents, extract labeled invoice/PO fields and totals, compare same-currency amounts using integer minor units, flag missing/mismatched amounts, review actions, and export CSV.
-- **Private workspaces:** username/password accounts, salted scrypt verification, HttpOnly sessions, owner-scoped database access and RLS, deletion of documents with associated chunks and messages.
-- **Performance:** small quantized embedding model, batched worker execution, document hash deduplication, bounded context and daily AI call caps. Session dashboard reports observed model/retrieval latency and API token counts, not invented benchmark results.
-- **Theme & mobile:** refined off-white default, deep teal dark mode, accessible controls, restrained motion and a responsive chat composer.
+- **Document overview:** PDF/TXT upload, page-aware chunking, immediate extractive summary, key points with source-page references, and optional AI summary.
+- **Cited chat:** ask questions over a single indexed document. Cosine similarity and PostgreSQL full-text search combine to rank candidate excerpts. Cloud answers require validated verbatim citations; the app abstains when relevant evidence or exact quote support is missing.
+- **Evidence workspace:** inspect the original source-page chunks and highlight the exact cited quote.
+- **Agent workflow:** select 2–5 related vendor documents, extract labeled invoice/PO fields and totals, compare same-currency amounts using integer minor units, flag missing/mismatched amounts, review proposed actions, and export CSV.
+- **Private workspaces:** username/password accounts, salted scrypt verification, HttpOnly sessions, owner-scoped database access and RLS, deletion of documents with associated chunks/messages.
+- **Performance:** small quantized embedding model, batched worker execution, document hash deduplication, bounded context, fixed usage caps. Session dashboard reports observed model/retrieval latency and API token counts, not invented benchmark metrics.
+- **Theme & mobile:** refined off-white and deep-teal dark mode, accessible controls, restrained motion and responsive chat composer.
+
+## Verified deployment and tests
+
+| Check | Actual result |
+|---|---|
+| Local production build | Passed (Next.js 15) |
+| Automated deterministic unit tests | 9/9 passed |
+| Local production HTTP smoke tests | 7/7 passed — app/health, anonymous session, protected routes, malformed signup, cross-origin rejection |
+| Live Vercel production build | Ready, built from the verified source tree |
+| Authentication & database | New synthetic account created; private workspace loaded; synthetic documents indexed using scoped Neon storage |
+| Browser embeddings | Real MiniLM worker generated embeddings for both built-in sample TXT documents |
+| Groq model summaries | Live cited summaries generated for the synthetic documents |
+| Grounded factual chat | Invoice total returned as INR 48,500, linked to page 1; click highlighted verbatim source evidence |
+| Citation safeguard | A compound question abstained when no exact supporting model citation could be verified; this is expected fallback, not proof of perfect answer accuracy |
+| Reconciliation | Actual invoice vs purchase order difference: INR 8,500.00 |
+| Review/export | Checklist marked 1/1 reviewed, CSV file downloaded |
+
+Try it yourself: create a demo account, enable AI if you consent to sending selected excerpts to Groq, then click **Try sample**. Ask “What is the invoice total?” inside the Invoice-2041.txt workspace and open its citation. In **Agent workflows**, select both documents and run reconciliation.
 
 ## Architecture
 
+
 ```mermaid
 flowchart LR
-  A[Browser: Next.js workspace] --> B[PDF.js or TXT parser]
+  A[Next.js workspace] --> B[PDF.js or text parser]
   B --> C[Page-aware chunks]
-  C --> D[Transformer worker: MiniLM 384d]
-  D --> E[Authenticated Next.js API]
+  C --> D[MiniLM semantic embedding worker]
+  D --> E[Authenticated API]
   E --> F[(Neon Postgres + pgvector)]
   G[Question + embedding] --> E
-  E --> H[Vector + lexical retrieval]
-  H --> I[Extractive evidence response]
-  H --> J[Groq AI — explicit opt-in]
-  I --> K[Cited answer / source panel]
+  E --> H[Vector + full-text retrieval]
+  H --> I[Extractive evidence]
+  H --> J[Groq - user opt-in]
   J --> L[Exact quote verification]
+  I --> K[Cited answer and source panel]
   L --> K
-  F --> M[Field extraction + deterministic comparison]
-  M --> N[Review checklist + CSV export]
+  F --> M[Field extraction and deterministic comparison]
+  M --> N[Human review checklist and CSV]
 ```
 
-The browser extracts document text and computes embeddings with **Xenova/all-MiniLM-L6-v2** (384 dimensions). A backend stores only parsed chunks, embeddings and workspace metadata, not the original PDF binary. PostgreSQL stores all app records in a dedicated Neon project. When the user enables AI, selected excerpts and questions reach Groq; the entire original file is not sent. Extractive mode remains available. This is not a guarantee that an external provider does not retain submitted data; consult its policies before uploading sensitive documents.
-
-### Tech stack
+The browser extracts document text and computes embeddings with **Xenova/all-MiniLM-L6-v2** (384 dimensions). The backend stores parsed text chunks, embeddings and workspace metadata, not the original PDF binary. When AI mode is enabled, selected excerpts and questions reach Groq; the whole original file is not sent. Extractive mode remains available. Consult the provider's policies before uploading sensitive documents.
 
 | Layer | Technology |
 |---|---|
-| UI / server routes | Next.js 15, React 19, Lucide icons |
-| PDF text | PDF.js worker |
-| Embeddings | Transformers.js, MiniLM, WASM worker |
-| Data | Neon PostgreSQL, pgvector, generated tsvector, RLS |
-| Model | Groq OpenAI-compatible API, configurable supported model |
-| Tests | Node test runner; browser and deployment smoke checks below |
+| UI/server routes | Next.js 15, React 19, Lucide |
+| PDF parsing | PDF.js worker |
+| Embeddings | Transformers.js, MiniLM WASM worker |
+| Database | Neon PostgreSQL, pgvector, generated tsvector, row-level security |
+| Model | Groq OpenAI-compatible API, configurable supported inference model |
+| Deployment | Vercel Hobby and Neon free plan |
 
-## Local development
+## Quick start
 
-Node.js 20+ recommended. The dependency configuration disables install scripts because browser-side inference does not require server-native CUDA binaries. The build command explicitly copies PDF.js's browser worker.
+Node.js 20+ recommended. The dependency configuration disables install scripts because browser-side inference does not require native CUDA binaries. The build command explicitly copies PDF.js's browser worker.
 
 ```bash
 git clone https://github.com/sahim99/rag-based-docops.git
@@ -60,18 +96,16 @@ cp .env.example .env.local
 npm run dev
 ```
 
-Provision a PostgreSQL database with pgvector and apply the versioned SQL migrations using an owner account. Create a restricted **docops_runtime** login role before applying migration 002. Verify that the runtime role is neither a superuser nor a member of a role that bypasses RLS. Review migration 003 against your provider's memberships; never apply this project-specific setup to an unrelated application database.
+Provision a PostgreSQL database with pgvector and apply the versioned SQL migrations with an owner account. Create the restricted **docops_runtime** role before migration 002. Verify the runtime role is not superuser or a member of a role bypassing RLS; review migration 003 against provider memberships. Never apply these migrations to an unrelated database.
 
-Configure the app's environment:
-
-| Variable | Purpose |
+| Environment variable | Purpose |
 |---|---|
-| DATABASE_URL | Runtime role's pooled Neon connection; required, server only |
-| GROQ_API_KEY | Dedicated application key; optional, server only |
-| GROQ_MODEL | Supported model ID; default openai/gpt-oss-20b |
-| REGISTRATION_CODE | Optional access code for new account registration |
+| DATABASE_URL | Required runtime role pooled Neon connection, server-only |
+| GROQ_API_KEY | Dedicated API key; optional, server-only |
+| GROQ_MODEL | Supported model identifier; default openai/gpt-oss-20b |
+| REGISTRATION_CODE | Optional new-account access code |
 
-Do not commit .env.local, database passwords, provider keys or actual user documents.
+Never commit .env.local, DB passwords, API keys, or actual private documents.
 
 ```bash
 npm test
@@ -79,45 +113,44 @@ npm run build
 npm start
 ```
 
-## Retrieval details
+## Retrieval details and cost controls
 
-Normalized 384-dimension query embedding, pgvector cosine similarity, and lexical ranking provide a hybrid ranking. Up to six retrieved passages are passed to the answer formatter; evidence context is capped at approximately 6,500 characters. A conservative cosine threshold permits explicit abstention, but threshold calibration has not yet been validated on a labeled evaluation corpus. Exact quote checking verifies that citations exist in evidence, not that every answer claim is necessarily correct. For long documents, summary mode samples distributed chunks; it is not exhaustive.
+Normalized 384-dimensional query embedding, cosine similarity, and full-text ranking provide a hybrid ranker. At most six passages are passed to the answer formatter, capped at approximately 6,500 characters. The cosine threshold supports abstention but isn't calibrated on a labeled benchmark. Exact quote checks confirm cited text exists, not that every generated claim is necessarily correct. Long-document summaries sample distributed chunks and are not exhaustive.
 
-We use compact JSON for the current small structured payload. TOON could reduce repeated metadata in larger uniform arrays, but it is not enabled without a measured tokenizer comparison showing a benefit. The code keeps provider costs bounded by a global daily call cap and per-account request limits. Actual free-tier quotas may change; avoid paid upgrades without explicit approval.
+Compact JSON is used for current small structured payloads. TOON could reduce repeated metadata in larger arrays, but is not enabled without a measured tokenizer comparison showing benefit. Global daily and per-account caps bound provider usage. Free-tier quotas can change; no paid upgrades are required for the tested demo.
 
 ## HTTP API
 
-All document routes require an authenticated user session. Owner identity is derived on the server from the token-hash lookup; it is not supplied by the client.
+All document routes require authenticated user sessions. Owner identity derives server-side from the token-hash lookup, not any client parameter.
 
 | Method | Route | Function |
 |---|---|---|
-| POST | /api/auth/signup, /api/auth/login | Create account / sign in |
+| POST | /api/auth/signup, /api/auth/login | Create account/sign in |
 | GET | /api/auth/me | Session check |
 | POST | /api/auth/logout | Revoke session |
-| GET / POST | /api/documents | List / insert indexed documents |
-| DELETE | /api/documents/:id | Delete document and associated records |
+| GET/POST | /api/documents | List/insert indexed documents |
+| DELETE | /api/documents/:id | Delete document and associations |
 | GET | /api/documents/:id/messages | Retrieve conversation |
 | GET | /api/documents/:id/evidence?page=1 | Inspect page text |
-| POST | /api/documents/:id/chat | Retrieve and format grounded answer |
+| POST | /api/documents/:id/chat | Retrieval-grounded answer |
 | POST | /api/documents/:id/cloud-summary | Explicitly opt-in AI summary |
 | POST | /api/workflow | Reconcile selected documents |
 | GET | /api/health | Configuration readiness (not connectivity) |
 
-## Validation and limitations
+## Limitations
 
-The deterministic unit suite covers page mapping, normalized embedding validation, exact-quote verification, extractive summary provenance, decimal-safe currency comparisons, mismatched currency rejection, CSV escaping, and distributed summary sampling. Run the same suite locally or in CI.
+- Searchable PDF and TXT only; scanned PDF OCR, DOCX, Excel ingestion and PDF binary viewing are not yet implemented. The deployed end-to-end smoke test used the built-in synthetic TXT pair; PDF parsing is implemented but not separately verified in that live run.
+- Browser model downloads on first use, so initial latency depends on network and hardware. Avoid treating first-load speed as benchmarked.
+- Max 4 MB, 60 pages, 80 chunks and 15 documents per account; quotas limit authentication, ingestion, chat and reconciliation.
+- Reconciliation is deterministic pattern extraction for labeled totals, not a universal financial parser; all decisions require human review.
+- No account recovery/email verification. Avoid confidential documents in a portfolio demo. Uploaded text/chunks persist in PostgreSQL until owner deletion; chat history is removed with document. User-uploaded content is not written to application logs.
+- No external execution, approval automation or persisted audit checklist. Review decisions are edited and exported locally.
 
-- Searchable PDF and TXT only; scanned PDF OCR, DOCX, Excel ingestion and PDF binary viewing are not yet implemented.
-- Browser embedding model loads on first use, so initial download may take time, and slow devices may struggle. Avoid implying first-load speed before measuring.
-- Max 4 MB, 60 pages, 80 chunks, 15 documents per account. Separate quotas cover auth, ingest, chat, AI and reconciliation.
-- Workflow uses deterministic patterns for explicitly labeled totals; it is not a universal financial parser. Data extraction and comparison require human review.
-- No account recovery/email verification. Use trusted access, and avoid uploading confidential documents to a portfolio deployment.
-- Raw uploaded text and extracted chunks are stored in PostgreSQL until the owner deletes the document. Chat history is deleted with that document. User-uploaded content is not written to application logs.
-- No automatic external execution or approvals. Checklist decisions are editable in the browser and exported; not persisted as an audit system.
+## Repository history and credits
 
-## Credits
+Original FastAPI/FAISS/Streamlit implementation from the same repository is preserved under [legacy-python](legacy-python/README.md), with Git history intact.
 
-Built with open-source [Next.js](https://nextjs.org/), [PDF.js](https://github.com/mozilla/pdf.js), [Transformers.js](https://github.com/huggingface/transformers.js), [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2), [pgvector](https://github.com/pgvector/pgvector) and [Lucide](https://lucide.dev/). Database hosted on [Neon](https://neon.com/); optional LLM inference via [GroqCloud](https://console.groq.com/docs). Original Python application and original history remain intact.
+Built with open-source [Next.js](https://nextjs.org/), [PDF.js](https://github.com/mozilla/pdf.js), [Transformers.js](https://github.com/huggingface/transformers.js), [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2), [pgvector](https://github.com/pgvector/pgvector), and [Lucide](https://lucide.dev/). Hosted with [Vercel](https://vercel.com/) and [Neon](https://neon.com/); optional inference via [GroqCloud](https://console.groq.com/docs).
 
 ---
 
