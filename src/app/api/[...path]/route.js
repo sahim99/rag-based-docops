@@ -3,7 +3,7 @@ import {NextResponse} from 'next/server';
 import {db,scoped,limited} from '../../../lib/db.js';
 import {hash,guestOwner,accountOwner,startGuest,clearGuest,pruneExpiredGuests,startGoogleAccount,endGoogleAccount} from '../../../lib/auth.js';
 import {googleReady,googleStart,googleIdentity,clearOAuth,oauthHome} from '../../../lib/google.js';
-import {answerFromDocument,candidateEvidence,followupQuery} from '../../../lib/qa.js';
+import {answerFromDocument,candidateEvidence,checkAIAnswer,followupQuery} from '../../../lib/qa.js';
 import {vectorString,evidenceContext,validateCitations,MAX_CHUNKS,MAX_PAGES,privateSummary,selectSummaryChunks,compareDocuments} from '../../../lib/core.js';
 import {generate,UNSAFE_DOC} from '../../../lib/llm.js';
 export const runtime='nodejs',maxDuration=60,dynamic='force-dynamic';
@@ -61,9 +61,10 @@ async function chat(user,id,b){
   const items=candidateEvidence(question,rows,ranked,previous);
   if(items.length){
    try{
-    const generated=await generate(UNSAFE_DOC+' Answer the latest question only with supplied evidence. Earlier question context may resolve references, but is not evidence. Return {"answer":"concise answer, using [1] source markers","citations":[{"id":1,"quote":"verbatim exact source excerpt"}]}. If unsupported, say so with no citations. For calculations, identify evidence for every input and show the arithmetic.',{question:followupQuery(question,previous),evidence:items},650);
+    const generated=await generate(UNSAFE_DOC+' Answer the latest question only with supplied evidence. Earlier question context may resolve references, but is not evidence. Return {"answer":"direct natural-language answer using [1] source markers beside each factual claim","citations":[{"id":1,"quote":"verbatim exact source excerpt"}]}. If unsupported, say so with no citations. For calculations, identify evidence for every input and show the arithmetic.',{question:followupQuery(question,previous),evidence:items},650);
     const verified=validateCitations(generated.result.citations,items), candidate=clean(generated.result.answer).slice(0,3500);
-    if(verified.length&&candidate){answer=candidate;citations=verified;}
+    if(checkAIAnswer(candidate,verified)){answer=candidate;citations=verified;}
+    else if(citations.length){answer="AI couldn’t verify a synthesized answer. "+answer;}
     metrics={...generated.metrics,mode:'cloud-opt-in',retrieved:items.length};
    }catch{
     const fallback=answerFromDocument(question,rows,ranked,previous);

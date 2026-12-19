@@ -1,4 +1,4 @@
-import {evidenceContext, extractFinance, selectSummaryChunks} from './core.js';
+import {evidenceContext, extractFinance, moneyToMinor, selectSummaryChunks} from './core.js';
 
 const common=new Set('about after also and are can could details does explain find from give has have how information into list many me of on or please provide says show is am be been being much any tell than that the their them then there these they this those to was were what when where which who why will with would you your document file'.split(' '));
 const termList=s=>String(s).normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
@@ -14,6 +14,61 @@ export function followupQuery(question, previous=''){
  if(/^\s*(?:who|what)\s+(?:is|are)\s+\S+\s*\??\s*$/i.test(q)&&!/\b(?:he|she|they|it|that)\b/i.test(q))return q;
  return q+'\nPrevious question: '+p;
 }
+
+
+const months='jan feb mar apr may jun jul aug sep oct nov dec'.split(' ');
+const datePattern=/\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|(?:\d{1,2}\s+)?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(?:\d{1,2},?\s+)?\d{4})\b/ig;
+function dateKey(s){
+ let y,m,d=1,a;
+ if((a=s.match(/^(\d{4})-(\d{2})-(\d{2})$/))){[,y,m,d]=a.map(Number);}
+ else if((a=s.match(/^(?:(\d{1,2})\s+)?([a-z]+)\s+(?:(\d{1,2}),?\s+)?(\d{4})$/i))){
+  if(a[1]&&a[3])return null;
+  y=Number(a[4]);m=months.indexOf(a[2].slice(0,3).toLowerCase())+1;d=Number(a[1]||a[3]||1);
+ }else return null; // Never guess month/day order or two-digit years.
+ const date=new Date(Date.UTC(y,m-1,d));
+ return date.getUTCFullYear()===y&&date.getUTCMonth()===m-1&&date.getUTCDate()===d?date.getTime():null;
+}
+function arithmeticRequest(q){
+ const clean=q.replace(/[?.!]+$/,'').replace(/^(?:please )?(?:what is |what's |calculate |compute |show me )?/i,'').replace(/^the /i,'');
+ const patterns=[
+ ['difference',/^difference between (.+?) and (.+)$/i],['compare',/^compare (.+?) (?:and|with|to|vs\.?) (.+)$/i],
+ ['sum',/^(?:sum|combined total) of (.+?) and (.+)$/i],['sum',/^add (.+?) and (.+)$/i],
+ ['average',/^average of (.+?) and (.+)$/i],['subtract',/^subtract (.+?) from (.+)$/i],
+ ['percent',/^(.+?) (?:is )?what percentage of (.+)$/i],
+ ];
+ for(const [op,re] of patterns){
+  const m=clean.match(re);
+  if(m&&m[1].length<=55&&m[2].length<=55){
+   const left=m[1].replace(/^the /i,'').trim(),right=m[2].replace(/^the /i,'').trim();
+   if(left!==right)return {op,labels:[left,right]};
+  }
+ }
+ return null;
+}
+function numericEvidence(rows,label,lines){
+ const escape=s=>s.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g,'\\$&');
+ const re=new RegExp('^'+escape(label)+'\\s*[:=]\\s*(INR|USD|EUR|GBP|₹|\\$|€|£)?\\s*(-?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d{1,2})?)\\s*(INR|USD|EUR|GBP|%|percent|days?|hours?|items?|units?)?\\s*\\.?$','i');
+ const found=[];
+ for(const row of rows)for(const line of lines(row.content)){
+  const match=line.match(re);
+  if(!match||match[1]&&match[3])continue;
+  const raw=(match[1]||match[3]||'').toLowerCase();
+  const unit=({'₹':'inr','$':'usd','€':'eur','£':'gbp',percent:'%'})[raw]||raw.replace(/s$/,'');
+  const minor=moneyToMinor(match[2]);if(minor===null||Math.abs(minor)>1e12)continue;
+  if(!found.some(f=>f.minor===minor&&f.unit===unit))found.push({row,line,minor,unit});
+ }
+ return found.length===1?found[0]:null;
+}
+const valueText=(minor,unit)=>{
+ const val=(minor/100).toLocaleString('en-US',{maximumFractionDigits:3});
+ return ['inr','usd','eur','gbp'].includes(unit)?unit.toUpperCase()+' '+val:unit==='%'?val+'%':unit?val+' '+unit:val;
+};
+export function checkAIAnswer(answer,citations){
+ if(typeof answer!=='string'||!answer.trim()||!citations.length)return false;
+ const ids=[...answer.matchAll(/\[(\d+)\]/g)].map(m=>Number(m[1]));
+ return ids.length>0&&ids.every(id=>citations.some(c=>c.id===id));
+}
+
 
 export function answerFromDocument(question, fullRows, rankedRows=[], previous=''){
  const q=tidy(question), rows=fullRows.filter(r=>tidy(r.content)), qx=followupQuery(q,previous);
@@ -53,10 +108,35 @@ export function answerFromDocument(question, fullRows, rankedRows=[], previous='
   const f=extractFinance(rows);
   if(f.total&&/\b(?:grand total|invoice total|amount due|total amount)\b/i.test(f.total.quote)){const r=rows.find(row=>row.page===f.total.page&&row.content.includes(f.total.quote));if(r&&cite(r,f.total.quote))return{answer:'The document lists '+f.total.quote+' [1].',citations:refs};}
  }
+ const arithmetic=arithmeticRequest(q);
+ if(arithmetic){
+  const [left,right]=arithmetic.labels.map(label=>numericEvidence(rows,label,lines));
+  if(left&&right&&left.unit===right.unit){
+   const a=left.minor,b=right.minor, op=arithmetic.op;
+   let result=null;
+   if(op==='sum')result=a+b;
+   if(op==='difference'||op==='compare')result=Math.abs(a-b);
+   if(op==='average')result=(a+b)/2;
+   if(op==='subtract')result=b-a;
+   if(op==='percent'&&b!==0)result=Math.round(10000*a/b);
+   if(result!==null&&Number.isFinite(result)){
+    cite(left.row,left.line);cite(right.row,right.line);
+    if(refs.length===2){
+     const [l,r]=arithmetic.labels, A=valueText(a,left.unit),B=valueText(b,right.unit);
+     const relation=op==='compare'?(a===b?'The values are equal. ':((a>b?l:r)+' is higher. ')):'';
+     const label=({sum:'Sum',difference:'Absolute difference',compare:'Absolute difference',average:'Average',subtract:'Result',percent:'Percentage'})[op];
+     const calculation=op==='percent'?A+' ÷ '+B+' × 100':op==='subtract'?B+' − '+A:op==='sum'?A+' + '+B:op==='average'?'('+A+' + '+B+') ÷ 2':'|'+A+' − '+B+'|';
+     return {answer:l+': '+A+' [1]. '+r+': '+B+' [2]. '+relation+label+': '+calculation+' = '+valueText(result,op==='percent'?'%':left.unit)+'.',citations:refs};
+    }
+   }
+  }
+ }
  if(timelines&&!comparison&&!calculations){
-  const datePattern=/\b(?:\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(?:\d{1,2},?\s+)?\d{4})\b/i;
-  for(const row of rows){for(const s of lines(row.content)){const match=s.match(datePattern);if(match)cite(row,near(s,[match[0].toLowerCase()]));if(refs.length===5)break;}if(refs.length===5)break;}
-  if(refs.length)return excerpts('Here are date references in the document:');
+  const hits=[];
+  for(const row of rows)for(const line of lines(row.content))for(const m of line.matchAll(datePattern))hits.push({row,line,date:m[0],key:dateKey(m[0])});
+  hits.sort((a,b)=>(a.key??Infinity)-(b.key??Infinity));
+  for(const hit of hits){cite(hit.row,near(hit.line,[hit.date.toLowerCase()]));if(refs.length===5)break;}
+  if(refs.length)return excerpts(hits.some(h=>h.key===null)?'Up to five date references, sorted where the date format is unambiguous. Ambiguous numeric dates are not interpreted:':'Up to five date references in chronological order:');
   return fallback;
  }
  const terms=lex(q).filter(t=>!((calculations||comparison)&&['calculate','compute','percentage','sum','multiply','divide','difference','compare','average','subtract','add','between'].includes(t))), context=lex(qx).filter(t=>!terms.includes(t)&&!['previous','question'].includes(t));
@@ -79,7 +159,8 @@ export function answerFromDocument(question, fullRows, rankedRows=[], previous='
  if(!refs.length)return fallback;
  if(who.length)return excerpts('This is how the person is mentioned in the document:');
  if(seemsUnresolved(q,terms,refs))return fallback;
- if(comparison||calculations)return excerpts('These source passages may help. Private mode didn’t compute or verify a comparison from them.');
+ if(comparison||calculations||arithmetic)return excerpts('These source passages may help. Private mode didn’t compute or verify a comparison from them.');
+ if(/^(?:please )?(?:why|explain|how does|how do|how did)\b/i.test(q))return excerpts('These passages are the document’s explanation. They may not establish a cause on their own:');
  return excerpts('Here are the most relevant passages from this document:');
 }
 
