@@ -3,7 +3,8 @@ import {NextResponse} from 'next/server';
 import {db,scoped,limited} from '../../../lib/db.js';
 import {hash,guestOwner,accountOwner,startGuest,clearGuest,pruneExpiredGuests,startGoogleAccount,endGoogleAccount} from '../../../lib/auth.js';
 import {googleReady,googleStart,googleIdentity,clearOAuth,oauthHome} from '../../../lib/google.js';
-import {vectorString,evidenceContext,validateCitations,MAX_CHUNKS,MAX_PAGES,privateSummary,selectSummaryChunks,quoteFor,compareDocuments} from '../../../lib/core.js';
+import {answerFromDocument,candidateEvidence,followupQuery} from '../../../lib/qa.js';
+import {vectorString,evidenceContext,validateCitations,MAX_CHUNKS,MAX_PAGES,privateSummary,selectSummaryChunks,compareDocuments} from '../../../lib/core.js';
 import {generate,UNSAFE_DOC} from '../../../lib/llm.js';
 export const runtime='nodejs',maxDuration=60,dynamic='force-dynamic';
 const json=(data,status=200)=>NextResponse.json(data,{status,headers:{'Cache-Control':'private, no-store'}});
@@ -47,17 +48,29 @@ async function chat(user,id,b){
  if(!await getDoc(user,id))return fail('Document not found',404);
  if(!await limited('chat:'+user.id,35,60))return fail('Chat quota reached',429);
  const vector=vectorString(b.embedding);const start=Date.now();
- const [rows]=await scoped(user.id,sql=>[sql`WITH ranked AS (SELECT c.page,c.content,d.name,
- 1-(c.embedding <=> ${vector}::vector) AS semantic,ts_rank(c.search,websearch_to_tsquery('english',${question})) AS lexical
- FROM docops_chunks c JOIN docops_documents d ON (c.document_id,c.owner_id)=(d.id,d.owner_id) WHERE c.owner_id=${user.id} AND c.document_id=${id})
- SELECT page,content,name,semantic,lexical FROM ranked WHERE semantic>=0.30 OR lexical>0 ORDER BY (0.75*semantic+0.25*least(1.0,lexical*4)) DESC LIMIT 6`]);
- const items=evidenceContext(rows);let answer='I could not find sufficiently relevant evidence in this document.',citations=[],metrics={latencyMs:Date.now()-start,mode:'private-extractive',retrieved:items.length};
- if(items.length){if(b.cloud===true){
- const generated=await generate(UNSAFE_DOC+' Answer the question only with supplied evidence. Return {"answer":"concise answer, using [1] source markers","citations":[{"id":1,"quote":"verbatim exact source excerpt"}]}. If no evidence, state insufficient and cite none.',{question,evidence:items},550);
- citations=validateCitations(generated.result.citations,items);
- answer=citations.length?clean(generated.result.answer).slice(0,3500):'No answer could be verified against the evidence.';
- metrics={...generated.metrics,mode:'cloud-opt-in',retrieved:items.length};
- }else{citations=items.slice(0,3).map(e=>({id:e.id,page:e.page,name:e.name,quote:quoteFor(e.text,question)}));answer='Here are the closest passages from your document. Review the cited wording to verify it:\n\n'+citations.map(c=>'['+c.id+'] '+c.quote).join('\n\n');}}
+ const [rows,prior]=await scoped(user.id,sql=>[
+ sql`SELECT c.page,c.content,d.name,c.ordinal,1-(c.embedding <=> ${vector}::vector) AS semantic,ts_rank(c.search,websearch_to_tsquery('english',${question})) AS lexical
+ FROM docops_chunks c JOIN docops_documents d ON (c.document_id,c.owner_id)=(d.id,d.owner_id) WHERE c.owner_id=${user.id} AND c.document_id=${id} ORDER BY c.ordinal LIMIT 80`,
+ sql`SELECT content FROM docops_messages WHERE owner_id=${user.id} AND document_id=${id} AND role='user' ORDER BY created_at DESC LIMIT 1`]);
+ const previous=prior[0]?.content??'';
+ const ranked=rows.filter(r=>Number(r.semantic)>=0.30||Number(r.lexical)>0)
+  .sort((a,b)=>(Number(b.semantic)-Number(a.semantic))*.75+(Math.min(1,Number(b.lexical)*4)-Math.min(1,Number(a.lexical)*4))*.25).slice(0,6);
+ let {answer,citations}=answerFromDocument(question,rows,ranked,previous);
+ let metrics={latencyMs:Date.now()-start,mode:'private-extractive',retrieved:citations.length};
+ if(b.cloud===true){
+  const items=candidateEvidence(question,rows,ranked,previous);
+  if(items.length){
+   try{
+    const generated=await generate(UNSAFE_DOC+' Answer the latest question only with supplied evidence. Earlier question context may resolve references, but is not evidence. Return {"answer":"concise answer, using [1] source markers","citations":[{"id":1,"quote":"verbatim exact source excerpt"}]}. If unsupported, say so with no citations. For calculations, identify evidence for every input and show the arithmetic.',{question:followupQuery(question,previous),evidence:items},650);
+    const verified=validateCitations(generated.result.citations,items), candidate=clean(generated.result.answer).slice(0,3500);
+    if(verified.length&&candidate){answer=candidate;citations=verified;}
+    metrics={...generated.metrics,mode:'cloud-opt-in',retrieved:items.length};
+   }catch{
+    const fallback=answerFromDocument(question,rows,ranked,previous);
+    answer='AI assist is temporarily unavailable. '+fallback.answer;citations=fallback.citations;
+   }
+  }
+ }
  await scoped(user.id,sql=>[sql`INSERT INTO docops_messages(owner_id,document_id,role,content) VALUES (${user.id},${id},'user',${question})`,sql`INSERT INTO docops_messages(owner_id,document_id,role,content,citations) VALUES (${user.id},${id},'assistant',${answer},${JSON.stringify(citations)}::jsonb)`]);
  return json({answer,citations,metrics});
 }

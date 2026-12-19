@@ -21,7 +21,7 @@ export async function readFile(file){
   const pdf=await import('pdfjs-dist');pdf.GlobalWorkerOptions.workerSrc='/pdf.worker.min.mjs';
   const d=await pdf.getDocument({data:new Uint8Array(raw)}).promise;
   try{if(d.numPages>MAX_PAGES)throw Error('PDF cannot exceed '+MAX_PAGES+' pages.');
-   pages=[];for(let p=1;p<=d.numPages;p++){let pg=await d.getPage(p),tc=await pg.getTextContent();pages.push(tc.items.map(x=>x.str||'').join(' '));}
+   pages=[];for(let p=1;p<=d.numPages;p++){let pg=await d.getPage(p),tc=await pg.getTextContent();pages.push(tc.items.map(x=>('str' in x?x.str+(x.hasEOL?'\n':' '):'')).join(''));}
   }finally{await d.destroy()}
  }else if(file.name.toLowerCase().endsWith('.txt'))pages=[new TextDecoder().decode(raw)];else throw Error('Only PDF and TXT are supported.');
  const chunks=chunkPages(pages);

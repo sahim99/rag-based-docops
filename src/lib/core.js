@@ -2,10 +2,10 @@ export const MAX_PAGES=60, MAX_CHUNKS=80, CHUNK_SIZE=900, EMBEDDING_DIM=384;
 export function chunkPages(pages){
  const result=[];
  for(let p=0;p<pages.length;p++){
- const content=String(pages[p]).replace(/\s+/g,' ').trim();
+ const content=String(pages[p]).replace(/\r\n?/g,'\n').replace(/[^\S\n]+/g,' ').replace(/ *\n */g,'\n').replace(/\n{3,}/g,'\n\n').trim();
  let start=0;
  while(start<content.length){let end=Math.min(start+CHUNK_SIZE,content.length);
- if(end<content.length){let b=content.lastIndexOf(' ',end);if(b>start+CHUNK_SIZE/2)end=b}
+ if(end<content.length){let b=Math.max(content.lastIndexOf(' ',end),content.lastIndexOf('\n',end));if(b>start+CHUNK_SIZE/2)end=b}
  result.push({page:p+1,ordinal:result.length,content:content.slice(start,end).trim()});
  if(end===content.length)break;start=Math.max(start+1,end-100);
  }}
