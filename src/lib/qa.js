@@ -7,6 +7,26 @@ const key=w=>w.length>4?w.replace(/(?:ies|s)$/u,m=>m==='ies'?'y':''):w;
 const equivalent=(a,b)=>a===b||key(a)===key(b);
 const has=(words,term)=>words.some(w=>equivalent(w,term));
 const tidy=s=>String(s??'').trim();
+const nameWords=s=>termList(s.replace(/https?:\/\/[^\s]+|[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi,' '));
+const nameRequest=q=>{
+ const full=q.match(/^(?:please\s+)?(?:who\s+(?:is|was|are)\s+|tell me about\s+)([\p{L}][\p{L}\p{M}.'’-]*(?:\s+[\p{L}][\p{L}\p{M}.'’-]*){0,4}?)\s*[?.!]*$/iu);
+ const status=q.match(/^how\s+is\s+([\p{L}][\p{L}\p{M}’'-]{4,})[?.!]*$/iu);
+ const parts=lex((full||status)?.[1]||'').filter(x=>!['he','she','they','him','her','it','that','them'].includes(x));
+ return {parts,status:!!status};
+};
+function matchName(parts,rows){
+ if(parts.length!==1||parts[0].length<5)return parts;
+ const short=parts[0];
+ const sourceWords=new Set(rows.flatMap(row=>nameWords(row.content)));
+ if(sourceWords.has(short))return parts;
+ const first=rows.find(row=>row.page===1)?.content||'';
+ const earlyHeader=first.split('\n').slice(0,4).join('\n').slice(0,280);
+ const labeled=rows.flatMap(row=>[...row.content.matchAll(/\b(?:(?:full|candidate|applicant|author)\s+name|name)\s*:\s*([^\n.;]{1,100})/gi)].map(m=>m[1]));
+ const candidates=new Set([earlyHeader,...labeled].flatMap(nameWords));
+ const matches=[...candidates].filter(w=>/^\p{L}{7,40}$/u.test(w)&&w.startsWith(short)&&w.length>=short.length+2);
+ return matches.length===1?[matches[0]]:parts;
+}
+
 
 export function followupQuery(question, previous=''){
  const q=tidy(question), p=tidy(previous).slice(0,300);
@@ -77,8 +97,8 @@ export function answerFromDocument(question, fullRows, rankedRows=[], previous='
  const timelines=/\b(?:important dates|key dates|timeline|deadlines)\b/i.test(q);
  const calculations=/\b(?:calculate|compute|average|multiply|divide|percentage|sum of|add up|subtract|difference between|how many)\b/i.test(q);
  const summary=/^(?:(?:give|show|tell)\s+me\s+|please\s+)?(?:a\s+)?(?:summari[sz]e|summary|overview|main points|key points|what are (?:the )?key details|what is (?:this|the) (?:document|file) about)\b/i.test(q);
- const subject=q.match(/^(?:please\s+)?(?:who\s+(?:is|was|are)\s+|tell me about\s+)([\p{L}][\p{L}\p{M}.'’-]*(?:\s+[\p{L}][\p{L}\p{M}.'’-]*){0,4})\s*[?.!]*$/iu);
- const who=subject?lex(subject[1]):[];
+ const identity=nameRequest(q);
+ const who=matchName(identity.parts,rows);
  const refs=[];
  function cite(row,quote){
   quote=tidy(quote).slice(0,285).trim();
@@ -146,7 +166,7 @@ export function answerFromDocument(question, fullRows, rankedRows=[], previous='
    const ws=termList(s);
    const direct=terms.filter(t=>has(ws,t)).length;
    const linked=context.filter(t=>has(ws,t)).length;
-   const entity=who.length>0&&who.every(t=>has(ws,t));
+   const entity=who.length>0&&who.every(t=>nameWords(s).includes(t));
    if(who.length&&!entity)continue;
    if(!entity&&!direct)continue;
    if(!entity&&terms.length>=2&&direct<Math.ceil(terms.length/2))continue;
@@ -157,7 +177,7 @@ export function answerFromDocument(question, fullRows, rankedRows=[], previous='
  chosen.sort((a,b)=>b.score-a.score);
  for(const p of chosen){cite(p.row,p.quote);if(refs.length===3)break}
  if(!refs.length)return fallback;
- if(who.length)return excerpts('This is how the person is mentioned in the document:');
+ if(who.length)return excerpts(identity.status?'The document mentions this name, but it does not say how the person is doing:':'This is how the person is mentioned in the document:');
  if(seemsUnresolved(q,terms,refs))return fallback;
  if(comparison||calculations||arithmetic)return excerpts('These source passages may help. Private mode didn’t compute or verify a comparison from them.');
  if(/^(?:please )?(?:why|explain|how does|how do|how did)\b/i.test(q))return excerpts('These passages are the document’s explanation. They may not establish a cause on their own:');
@@ -176,7 +196,7 @@ function seemsUnresolved(q,terms,refs){
 
 export function candidateEvidence(question, rows, ranked, previous=''){
  const query=followupQuery(question,previous);
- const terms=lex(query).filter(t=>!['previous','question'].includes(t));
+ const terms=[...new Set([...lex(query).filter(t=>!['previous','question'].includes(t)),...matchName(nameRequest(question).parts,rows)])];
  const lexical=rows.map(row=>({row,score:terms.filter(t=>has(termList(row.content),t)).length})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,3).map(x=>x.row);
  const summary=/\b(?:summary|summari[sz]e|key points|main points|document about|overview)\b/i.test(question);
  const sampled=summary?Array.from({length:Math.min(rows.length,5)},(_,i)=>rows[Math.floor(i*(rows.length-1)/Math.max(1,Math.min(rows.length,5)-1))]):[];

@@ -81,3 +81,23 @@ test('AI text requires a validated citation marker and rejects unknown markers',
  assert.equal(checkAIAnswer('Authoritative-looking [2].',[]),false);
 });
 
+test('unique longer alphabetic first-page name matches a short name without reindexing legacy flattened pages',()=>{
+ const v=[{name,page:1,content:'MD JORDANATHAN EXAMPLE Application Engineer Experience: Builds document applications. Portfolio: https://example.com/jordan99.'}];
+ const identity=answerFromDocument('who is jordan',v,[]);
+ assert.match(identity.answer,/JORDANATHAN EXAMPLE/);
+ assert.ok(identity.citations.length&&v[0].content.includes(identity.citations[0].quote));
+ assert.ok(candidateEvidence('who is jordan',v,[]).length);
+ const status=answerFromDocument('how is jordan',v,[]);
+ assert.match(status.answer,/does not say how the person is doing/);
+ assert.match(status.answer,/JORDANATHAN EXAMPLE/);
+});
+test('ambiguous names, short prefixes, URLs, and body-only mentions are not treated as identity matches',()=>{
+ const examples=[
+  [[{name,page:1,content:'JORDANATHAN EXAMPLE\nJORDANSON EXAMPLE'}],'who is jordan'],
+  [[{name,page:1,content:'JORDANATHAN EXAMPLE'}],'who is jor'],
+  [[{name,page:1,content:'Visit https://example.com/jordanathan for questions.'}],'who is jordan'],
+  [[{name,page:1,content:'No identity provided.'},{name,page:2,content:'Topic: Jordanathan framework.'}],'who is jordan'],
+  [[{name,page:1,content:'JORDANATHAN EXAMPLE'}],'who is francis'],
+ ];
+ for(const [v,q] of examples)assert.equal(answerFromDocument(q,v).citations.length,0,q);
+});
