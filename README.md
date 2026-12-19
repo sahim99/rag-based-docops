@@ -28,7 +28,7 @@ The following are **actual synthetic-sample screenshots from the initial deploye
 
 - **Document overview:** PDF/TXT upload, page-aware chunking, immediate extractive summary, key points with source-page references, and optional AI summary.
 - **Cited chat:** ask questions over a single indexed document. Cosine similarity and PostgreSQL full-text search combine to rank candidate excerpts. Cloud answers require validated verbatim citations; the app abstains when relevant evidence or exact quote support is missing.
-- **Evidence workspace:** inspect the original source-page chunks and highlight the exact cited quote.
+- **Evidence workspace:** navigate document pages, view extracted source text and highlight the exact cited quote. The original PDF is rendered from the selected file in the current browser tab.
 - **Agent workflow:** select 2–5 related vendor documents, extract labeled invoice/PO fields and totals, compare same-currency amounts using integer minor units, flag missing/mismatched amounts, review proposed actions, and export CSV.
 - **Guest-first workspace:** no sign-in required to upload, review, chat, reconcile or export. A 24-hour opaque browser session is isolated through owner-scoped queries and PostgreSQL RLS. Clear the guest workspace to remove its text, chunks and messages. Expired guest data is cleaned opportunistically during later guest creation. Legacy username/password accounts are not surfaced in the new flow.
 - **Performance:** small quantized embedding model, batched worker execution, document hash deduplication, bounded context, fixed usage caps. Session dashboard reports observed model/retrieval latency and API token counts, not invented benchmark metrics.
@@ -150,7 +150,7 @@ Document operations use the browser guest session and/or verified Google account
 
 ## Limitations
 
-- Searchable PDF and TXT only; scanned PDF OCR, DOCX, Excel ingestion and PDF binary viewing are not yet implemented. The deployed end-to-end smoke test used the built-in synthetic TXT pair; PDF parsing is implemented but not separately verified in that live run.
+- Searchable PDF and TXT only; scanned PDF OCR, DOCX and Excel ingestion are not implemented. Original PDF preview is available for the file selected in the current browser tab only. Original PDF binaries are not stored; reopened or saved documents show extracted page text. A live synthetic two-page PDF test verified upload, summary, page navigation, cited chat, original canvas preview and extracted-text persistence after reload.
 - Browser model downloads on first use, so initial latency depends on network and hardware. Avoid treating first-load speed as benchmarked.
 - Max 4 MB, 60 pages, 80 chunks and 15 temporary and 15 saved documents per workspace; quotas limit session issuance, ingestion, chat and reconciliation.
 - Reconciliation is deterministic pattern extraction for labeled totals, not a universal financial parser; all decisions require human review.
