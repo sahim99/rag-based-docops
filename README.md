@@ -6,11 +6,11 @@
 
 **🚀 Live application:** [rag-based-docops.vercel.app](https://rag-based-docops.vercel.app/)
 
-DocOps is a document-intelligence workspace built with Next.js, PostgreSQL + pgvector, browser-side semantic embeddings, and Groq-powered grounded AI. Upload a searchable PDF or TXT, read the summary, ask questions with source references, and turn document findings into human-reviewable action checklists. A portfolio prototype, not a production financial or legal review system.
+DocOps is a document-intelligence workspace built with Next.js, PostgreSQL + pgvector, browser-side semantic embeddings, and Groq-powered grounded AI. Upload a searchable PDF or TXT directly without creating an account, read the summary, ask questions with source references, and turn document findings into human-reviewable action checklists. A portfolio prototype, not a production financial or legal review system.
 
 ## Live product screens
 
-The following are **actual screenshots of the deployed application** using its built-in synthetic invoice and purchase-order samples. No personal documents or credentials are shown.
+The following are **actual synthetic-sample screenshots from the initial deployed release** (before guest-first navigation). No personal documents or credentials are shown.
 
 ### Document overview — summary and key points
 
@@ -30,11 +30,11 @@ The following are **actual screenshots of the deployed application** using its b
 - **Cited chat:** ask questions over a single indexed document. Cosine similarity and PostgreSQL full-text search combine to rank candidate excerpts. Cloud answers require validated verbatim citations; the app abstains when relevant evidence or exact quote support is missing.
 - **Evidence workspace:** inspect the original source-page chunks and highlight the exact cited quote.
 - **Agent workflow:** select 2–5 related vendor documents, extract labeled invoice/PO fields and totals, compare same-currency amounts using integer minor units, flag missing/mismatched amounts, review proposed actions, and export CSV.
-- **Private workspaces:** username/password accounts, salted scrypt verification, HttpOnly sessions, owner-scoped database access and RLS, deletion of documents with associated chunks/messages.
+- **Guest-first workspace:** no sign-in required to upload, review, chat, reconcile or export. A 24-hour opaque browser session is isolated through owner-scoped queries and PostgreSQL RLS. Clear the guest workspace to remove its text, chunks and messages. Expired guest data is cleaned opportunistically during later guest creation. Legacy username/password accounts are not surfaced in the new flow.
 - **Performance:** small quantized embedding model, batched worker execution, document hash deduplication, bounded context, fixed usage caps. Session dashboard reports observed model/retrieval latency and API token counts, not invented benchmark metrics.
 - **Theme & mobile:** refined off-white and deep-teal dark mode, accessible controls, restrained motion and responsive chat composer.
 
-## Verified deployment and tests
+## Initial deployment tests (before guest-first upgrade)
 
 | Check | Actual result |
 |---|---|
@@ -50,7 +50,13 @@ The following are **actual screenshots of the deployed application** using its b
 | Reconciliation | Actual invoice vs purchase order difference: INR 8,500.00 |
 | Review/export | Checklist marked 1/1 reviewed, CSV file downloaded |
 
-Try it yourself: create a demo account, enable AI if you consent to sending selected excerpts to Groq, then click **Try sample**. Ask “What is the invoice total?” inside the Invoice-2041.txt workspace and open its citation. In **Agent workflows**, select both documents and run reconciliation.
+Try it yourself: open the live site directly, choose a PDF/TXT or click **Try sample**, and enable AI only if you consent to sending selected excerpts to Groq. Ask “What is the invoice total?” inside the Invoice-2041.txt workspace and open its citation. In **Agent workflows**, select both documents and run reconciliation.
+
+## Guest-first and explicitly saved workspaces
+
+All uploads are staged as temporary guest documents, even when Google is connected. Save is a separate action: if Google OIDC is configured, sign in, then confirm Save for that one document. Only that document and its current conversation are copied to the linked Google owner; repeated Save returns the existing saved document, not another copy. Sign out removes access to saved documents while leaving the guest workspace separate. Connecting Google never imports guest or legacy-account data automatically. Guest access expires after 24 hours; clearing the guest workspace deletes current guest data, and old guest documents are pruned in bounded batches on later guest creation. Anonymous owner metadata may remain. Avoid confidential documents in this public portfolio demo.
+
+**Google configuration:** Google identity integration uses the official Google OAuth library, PKCE, state and nonce, verifies the ID token and maps only the immutable Google subject identifier. Configure an authorized Web application OAuth client, with the exact redirect URI below, in your own Google Cloud project. Until real credentials are configured, sign-in is visibly unavailable and Save cannot report success. All other guest features continue. Google cross-device persistence requires a real configured OAuth client and live verification.
 
 ## Architecture
 
@@ -103,7 +109,9 @@ Provision a PostgreSQL database with pgvector and apply the versioned SQL migrat
 | DATABASE_URL | Required runtime role pooled Neon connection, server-only |
 | GROQ_API_KEY | Dedicated API key; optional, server-only |
 | GROQ_MODEL | Supported model identifier; default openai/gpt-oss-20b |
-| REGISTRATION_CODE | Optional new-account access code |
+| GOOGLE_CLIENT_ID | Optional Google web OAuth client ID (server-side) |
+| GOOGLE_CLIENT_SECRET | Optional Google OAuth secret, server-only |
+| GOOGLE_REDIRECT_URI | Exact authorized callback, e.g. https://rag-based-docops.vercel.app/api/google/callback |
 
 Never commit .env.local, DB passwords, API keys, or actual private documents.
 
@@ -117,17 +125,20 @@ npm start
 
 Normalized 384-dimensional query embedding, cosine similarity, and full-text ranking provide a hybrid ranker. At most six passages are passed to the answer formatter, capped at approximately 6,500 characters. The cosine threshold supports abstention but isn't calibrated on a labeled benchmark. Exact quote checks confirm cited text exists, not that every generated claim is necessarily correct. Long-document summaries sample distributed chunks and are not exhaustive.
 
-Compact JSON is used for current small structured payloads. TOON could reduce repeated metadata in larger arrays, but is not enabled without a measured tokenizer comparison showing benefit. Global daily and per-account caps bound provider usage. Free-tier quotas can change; no paid upgrades are required for the tested demo.
+Compact JSON is used for current small structured payloads. TOON could reduce repeated metadata in larger arrays, but is not enabled without a measured tokenizer comparison showing benefit. Global daily, per-visitor and per-owner caps bound provider usage. Free-tier quotas can change; no paid upgrades are required for the tested demo.
 
 ## HTTP API
 
-All document routes require authenticated user sessions. Owner identity derives server-side from the token-hash lookup, not any client parameter.
+Document operations use the browser guest session and/or verified Google account. Owner identity derives server-side from token-hash lookups, not client parameters. Direct document access without either valid owner returns not found.
 
 | Method | Route | Function |
 |---|---|---|
-| POST | /api/auth/signup, /api/auth/login | Create account/sign in |
-| GET | /api/auth/me | Session check |
-| POST | /api/auth/logout | Revoke session |
+| GET | /api/session | Guest and Google session status |
+| POST | /api/session/guest | Start/reuse isolated guest session |
+| POST | /api/session/clear | Clear temporary guest documents |
+| GET | /api/google/start, /api/google/callback | Optional configured Google OAuth |
+| POST | /api/google/logout | Disconnect Google only |
+| POST | /api/documents/:id/save | Explicitly save the chosen guest document to Google-linked account |
 | GET/POST | /api/documents | List/insert indexed documents |
 | DELETE | /api/documents/:id | Delete document and associations |
 | GET | /api/documents/:id/messages | Retrieve conversation |
@@ -141,9 +152,9 @@ All document routes require authenticated user sessions. Owner identity derives 
 
 - Searchable PDF and TXT only; scanned PDF OCR, DOCX, Excel ingestion and PDF binary viewing are not yet implemented. The deployed end-to-end smoke test used the built-in synthetic TXT pair; PDF parsing is implemented but not separately verified in that live run.
 - Browser model downloads on first use, so initial latency depends on network and hardware. Avoid treating first-load speed as benchmarked.
-- Max 4 MB, 60 pages, 80 chunks and 15 documents per account; quotas limit authentication, ingestion, chat and reconciliation.
+- Max 4 MB, 60 pages, 80 chunks and 15 temporary and 15 saved documents per workspace; quotas limit session issuance, ingestion, chat and reconciliation.
 - Reconciliation is deterministic pattern extraction for labeled totals, not a universal financial parser; all decisions require human review.
-- No account recovery/email verification. Avoid confidential documents in a portfolio demo. Uploaded text/chunks persist in PostgreSQL until owner deletion; chat history is removed with document. User-uploaded content is not written to application logs.
+- Guest access expires after 24 hours. Guest content is removed when cleared or through bounded opportunistic cleanup on subsequent guest creation, not guaranteed physical deletion exactly at the 24-hour mark. Saved content persists until deleted in the linked account. Legacy data remains unchanged and is inaccessible through the new guest/Google routes. User-uploaded content is not written to application logs.
 - No external execution, approval automation or persisted audit checklist. Review decisions are edited and exported locally.
 
 ## Repository history and credits

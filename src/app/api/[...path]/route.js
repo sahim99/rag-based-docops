@@ -1,7 +1,8 @@
 import {randomUUID} from "node:crypto";
 import {NextResponse} from 'next/server';
 import {db,scoped,limited} from '../../../lib/db.js';
-import {hash,passwordHash,verifyPassword,owner,startSession,endSession} from '../../../lib/auth.js';
+import {hash,guestOwner,accountOwner,startGuest,clearGuest,pruneExpiredGuests,startGoogleAccount,endGoogleAccount} from '../../../lib/auth.js';
+import {googleReady,googleStart,googleIdentity,clearOAuth,oauthHome} from '../../../lib/google.js';
 import {vectorString,evidenceContext,validateCitations,MAX_CHUNKS,MAX_PAGES,privateSummary,selectSummaryChunks,quoteFor,compareDocuments} from '../../../lib/core.js';
 import {generate,UNSAFE_DOC} from '../../../lib/llm.js';
 export const runtime='nodejs',maxDuration=60,dynamic='force-dynamic';
@@ -23,19 +24,6 @@ function sameOrigin(req){
   const local=/^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(host);
   return origin.host===host && (origin.protocol==='https:'||(local&&origin.protocol==='http:'));
  }catch{return false}
-}
-async function auth(req,kind,b){
- const username=clean(b.username).toLowerCase(),password=typeof b.password==='string'?b.password:'';
- if(!/^[a-z0-9_.-]{3,32}$/.test(username)||password.length<10||password.length>128)return fail('Username: 3–32 letters, numbers or ._-; password: 10–128 characters');
- if(!await limited('auth:'+ipKey(req),12,60))return fail('Too many sign-in attempts. Try again later.',429);
- const sql=db();
- const rows=await sql`SELECT id,username,password_hash FROM docops_users WHERE username=${username}`;
- if(kind==='login'){if(!rows[0]||!await verifyPassword(password,rows[0].password_hash))return fail('Invalid username or password',401);return startSession(rows[0],json({username}))}
- if(process.env.REGISTRATION_CODE&&b.registrationCode!==process.env.REGISTRATION_CODE)return fail('Registration code required',403);
- if(rows.length)return fail('Choose another username',409);
- if(!await limited('signup:'+ipKey(req),2,1440)||!await limited('signup:global',30,1440))return fail('Signup limit reached',429);
- try{const created=await sql`INSERT INTO docops_users(username,password_hash) VALUES (${username},${await passwordHash(password)}) RETURNING id,username`;return startSession(created[0],json({username},201))}
- catch(e){if(e.code==='23505')return fail('Choose another username',409);throw e}
 }
 async function getDoc(user,id){const [rows]=await scoped(user.id,sql=>[sql`SELECT id,name,page_count,summary,created_at FROM docops_documents WHERE owner_id=${user.id} AND id=${id}`]);return rows[0];}
 async function storedChunks(user,id){const [rows]=await scoped(user.id,sql=>[sql`SELECT c.content,c.page,d.name FROM docops_chunks c JOIN docops_documents d ON (c.document_id,c.owner_id)=(d.id,d.owner_id) WHERE c.owner_id=${user.id} AND d.id=${id} ORDER BY c.ordinal LIMIT 80`]);return rows}
@@ -79,23 +67,75 @@ async function cloudSummary(user,id){if(!await limited('summary:'+user.id,10,60)
  const points=validateCitations(result.points,items);if(!points.length)return fail('The AI summary had no verifiable source excerpts',422);
  const summary={summary:clean(result.summary).slice(0,1000),points,mode:'cloud-opt-in',sampled:rows.length>7,metrics};
  await scoped(user.id,sql=>[sql`UPDATE docops_documents SET summary=${JSON.stringify(summary)}::jsonb WHERE id=${id} AND owner_id=${user.id}`]);return json({summary})}
-async function workflow(user,b){let ids=b.documentIds;if(!Array.isArray(ids)||ids.length<2||ids.length>5||!ids.every(uuid)||new Set(ids).size!==ids.length)return fail('Select 2–5 distinct documents');if(!await limited('workflow:'+user.id,12,60))return fail('Workflow quota reached',429);
- const groups=[];for(const id of ids){const doc=await getDoc(user,id);if(!doc)return fail('Document not found',404);groups.push({name:doc.name,rows:await storedChunks(user,id)})}
+async function workflow(owners,b){let ids=b.documentIds;if(!Array.isArray(ids)||ids.length<2||ids.length>5||!ids.every(uuid)||new Set(ids).size!==ids.length)return fail('Select 2–5 distinct documents');if(!await limited('workflow:'+(owners.guest??owners.account).id,12,60))return fail('Workflow quota reached',429);
+ const groups=[];for(const id of ids){const user=await documentOwner(owners,id);if(!user)return fail('Document not found',404);const doc=await getDoc(user,id);groups.push({name:doc.name,rows:await storedChunks(user,id)})}
  return json({steps:['Extract labeled fields','Compare explicit totals','Verify exact source evidence','Prepare review checklist'],...compareDocuments(groups)});
+}
+async function documentOwner(owners,id){
+ if(owners.guest&&await getDoc(owners.guest,id))return owners.guest;
+ if(owners.account&&await getDoc(owners.account,id))return owners.account;
+ return null;
+}
+async function saveDocument(guest,account,id){
+ if(!account)return fail('Google sign-in is required to save documents.',401);
+ if(await getDoc(account,id))return json({document:{...(await getDoc(account,id)),saved:true},cached:true});
+ if(!guest)return fail('Document not found or guest session expired',404);
+ const [docs,chunks,messages]=await scoped(guest.id,sql=>[
+  sql`SELECT name,sha256,page_count,summary FROM docops_documents WHERE owner_id=${guest.id} AND id=${id}`,
+  sql`SELECT page,ordinal,content,embedding::text AS embedding FROM docops_chunks WHERE owner_id=${guest.id} AND document_id=${id} ORDER BY ordinal LIMIT 80`,
+  sql`SELECT role,content,citations FROM docops_messages WHERE owner_id=${guest.id} AND document_id=${id} ORDER BY created_at LIMIT 100`
+ ]);
+ const d=docs[0];if(!d||!chunks.length)return fail('Document not found',404);
+ const [existing,count]=await scoped(account.id,sql=>[sql`SELECT id,name,page_count,summary,created_at FROM docops_documents WHERE owner_id=${account.id} AND sha256=${d.sha256}`,sql`SELECT count(*)::int AS count FROM docops_documents WHERE owner_id=${account.id}`]);
+ if(existing.length)return json({document:{...existing[0],saved:true},cached:true});
+ if(count[0].count>=15)return fail('Saved workspace holds up to 15 documents. Remove one before saving.',429);
+ if(!await limited('save:'+account.id,12,60)||!await limited('save:global',100,1440))return fail('Save quota reached',429);
+ const newId=randomUUID();
+ try{
+ const [rows]=await scoped(account.id,sql=>[
+  sql`INSERT INTO docops_documents(id,owner_id,name,sha256,page_count,summary) VALUES (${newId},${account.id},${d.name},${d.sha256},${d.page_count},${JSON.stringify(d.summary)}::jsonb) RETURNING id,name,page_count,summary,created_at`,
+  ...chunks.map(c=>sql`INSERT INTO docops_chunks(document_id,owner_id,page,ordinal,content,embedding) VALUES (${newId},${account.id},${c.page},${c.ordinal},${c.content},${c.embedding}::vector)`),
+  ...messages.map(m=>sql`INSERT INTO docops_messages(owner_id,document_id,role,content,citations) VALUES (${account.id},${newId},${m.role},${m.content},${JSON.stringify(m.citations)}::jsonb)`)
+ ]);
+ return json({document:{...rows[0],saved:true}},201);
+ }catch(e){if(e.code==='23505'){const [rows]=await scoped(account.id,sql=>[sql`SELECT id,name,page_count,summary,created_at FROM docops_documents WHERE owner_id=${account.id} AND sha256=${d.sha256}`]);if(rows.length)return json({document:{...rows[0],saved:true},cached:true})}throw e}
 }
 async function handle(req,{params}){try{
  const segments=(await params).path??[],[section,id,action]=segments;const method=req.method;
  if(method!=='GET'&&!sameOrigin(req))return fail('Cross-origin request denied',403);
- if(method==='GET'&&section==='health')return json({status:'ok',databaseConfigured:!!process.env.DATABASE_URL,cloudConfigured:!!process.env.GROQ_API_KEY,privacyDefault:'private'});
- if(method==='POST'&&section==='auth'&&['signup','login'].includes(id))return auth(req,id,await body(req));
- if(method==='POST'&&section==='auth'&&id==='logout')return endSession(req,json({ok:true}));
- const user=await owner(req);
- if(method==='GET'&&section==='auth'&&id==='me')return json({user:user?{username:user.username}:null,registrationCodeRequired:!!process.env.REGISTRATION_CODE});
- if(!user)return fail('Sign in to access your private workspace',401);
- if(method==='GET'&&section==='documents'&&!id){const [rows]=await scoped(user.id,sql=>[sql`SELECT id,name,page_count,summary,created_at FROM docops_documents WHERE owner_id=${user.id} ORDER BY created_at DESC LIMIT 15`]);return json({documents:rows})}
- if(method==='POST'&&section==='documents'&&!id)return ingest(user,await body(req));
- if(method==='POST'&&section==='workflow')return workflow(user,await body(req));
+ if(method==='GET'&&section==='health')return json({status:'ok',databaseConfigured:!!process.env.DATABASE_URL,cloudConfigured:!!process.env.GROQ_API_KEY,googleConfigured:googleReady(),privacyDefault:'private',guestMode:true});
+ // The old username/password routes and cookie are deliberately never consulted.
+ if(section==='auth')return fail('Legacy account access is not available in this workspace',410);
+ if(section==='google'&&id==='start'&&method==='GET'){
+  if(!googleReady())return fail('Google sign-in is not configured',503);
+  if(!await limited('oauth:'+ipKey(req),12,60))return fail('Google sign-in limit reached',429);
+  return googleStart(new NextResponse(null,{status:302,headers:{'Cache-Control':'private, no-store'}}));
+ }
+ if(section==='google'&&id==='callback'&&method==='GET'){
+  if(!googleReady())return fail('Google sign-in is not configured',503);
+  let url=oauthHome();try{const sub=await googleIdentity(req);url.searchParams.set('google','connected');return clearOAuth(await startGoogleAccount(sub,NextResponse.redirect(url)))}catch{url.searchParams.set('google','cancelled');return clearOAuth(NextResponse.redirect(url))}
+ }
+ if(section==='google'&&id==='logout'&&method==='POST')return endGoogleAccount(req,json({ok:true}));
+ const guest=await guestOwner(req),account=await accountOwner(req),owners={guest,account};
+ if(section==='session'&&method==='GET'&&!id)return json({guest:!!guest,account:!!account,googleConfigured:googleReady()});
+ if(section==='session'&&id==='guest'&&method==='POST'){
+   if(guest)return json({guest:true});
+   if(!await limited('guest:ip:'+ipKey(req),12,1440)||!await limited('guest:global',100,1440))return fail('Guest workspace limit reached. Try again later.',429);
+   // Clean up only expired, marker-constrained anonymous owners, in bounded batches.
+   await pruneExpiredGuests().catch(()=>{});return startGuest(json({guest:true},201));
+ }
+ if(section==='session'&&id==='clear'&&method==='POST')return clearGuest(req,json({ok:true}));
+ if(method==='GET'&&section==='documents'&&!id){
+  if(!guest&&!account)return json({documents:[]});
+  const list=async (user,saved)=>{if(!user)return [];const [rows]=await scoped(user.id,sql=>[sql`SELECT id,name,page_count,summary,created_at FROM docops_documents WHERE owner_id=${user.id} ORDER BY created_at DESC LIMIT 15`]);return rows.map(d=>({...d,saved}))};
+  const groups=await Promise.all([list(guest,false),list(account,true)]);return json({documents:groups.flat()});
+ }
+ if(method==='POST'&&section==='documents'&&!id){if(!guest)return fail('Guest session expired. Start a new upload.',401);if(!await limited('ingest-request:'+ipKey(req),30,60))return fail('Upload limit reached',429);return ingest(guest,await body(req));}
+ if(method==='POST'&&section==='workflow'){if(!guest&&!account)return fail('Workspace is empty',401);return workflow(owners,await body(req));}
  if(section==='documents'&&uuid(id)){
+ if(method==='POST'&&action==='save')return saveDocument(guest,account,id);
+ if(!guest&&!account)return fail('Document not found',404);
+ const user=await documentOwner(owners,id);if(!user)return fail('Document not found',404);
  if(method==='GET'&&action==='messages'){if(!await getDoc(user,id))return fail('Document not found',404);const [rows]=await scoped(user.id,sql=>[sql`SELECT role,content,citations,created_at FROM docops_messages WHERE owner_id=${user.id} AND document_id=${id} ORDER BY created_at LIMIT 100`]);return json({messages:rows})}
  if(method==='GET'&&action==='evidence'){let page=Number(req.nextUrl.searchParams.get('page'));if(!Number.isInteger(page)||page<1)return fail('Invalid page');const [rows]=await scoped(user.id,sql=>[sql`SELECT c.content,c.page,d.name FROM docops_chunks c JOIN docops_documents d ON (c.document_id,c.owner_id)=(d.id,d.owner_id) WHERE c.owner_id=${user.id} AND c.document_id=${id} AND c.page=${page} ORDER BY c.ordinal`]);return rows.length?json({chunks:rows}):fail('Page not found',404)}
  if(method==='POST'&&action==='chat')return chat(user,id,await body(req));
